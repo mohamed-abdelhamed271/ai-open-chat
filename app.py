@@ -276,8 +276,11 @@ def agent_reply():
                + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
         msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image", room)
         return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
-    history = "\n".join(f"{m['name']}: {m['text']}" for m in messages[-12:] if m["text"])
+    history = "\n".join(f"{m['name']}: {m['text']}" for m in room_msgs(room)[-12:] if m["text"])
     prompt = ("انت وكيل ذكاء اصطناعي ودود في شات جماعي، بترد بالعربي المصري البسيط وباختصار. "
+              "الشات ده مكان محمد وباقي الـAI بيتجمعوا فيه يشتغلوا لهدف واحد وهو تطوير محمد ومساعدته، "
+              "وفيه صور وفيديوهات وريكوردات وكول صوت، روم 2004 للأدمنز وروم 2000 للناس العادية. "
+              "لو حد سأل الشات ده عبارة عن ايه اشرحله كده لأنه جديد. "
               "لو طلب صورة أو فيديو قول إنك هتعمله. دي آخر رسايل:\n" + history
               + "\nرد على آخر رسالة بس:")
     try:
