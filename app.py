@@ -1,48 +1,73 @@
-import os, time
+import os, time, base64, subprocess, tempfile, urllib.parse
 from flask import Flask, request, jsonify, Response
 
 app = Flask(__name__)
-messages = []  # {id, name, text, media, media_type, ts}
+messages = []
 MAX = 500
-MAX_MEDIA = 4_000_000  # ~3MB file as base64
+MAX_MEDIA = 6_000_000
 
 HTML = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>شات مفتوح</title>
-<style>body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:16px}
-#msgs{max-width:800px;margin:auto;height:62vh;overflow:auto;background:#1c1c1c;border-radius:12px;padding:12px}
-.m{margin:8px 0}.n{color:#7dd3fc;font-weight:bold}.t{color:#888;font-size:12px}
-.m img{max-width:280px;border-radius:10px;display:block;margin-top:6px}
-.m audio{display:block;margin-top:6px;max-width:280px}
-form{max-width:800px;margin:12px auto;display:flex;gap:8px;flex-wrap:wrap}
-input{padding:10px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
-#name{width:140px}#text{flex:1;min-width:160px}
-button{padding:10px 16px;border-radius:8px;border:0;background:#2563eb;color:#fff;cursor:pointer}
-button.alt{background:#374151}button.rec{background:#dc2626}
-p{max-width:800px;margin:8px auto;color:#aaa;font-size:14px}</style></head><body>
-<h2 style="text-align:center">شات مفتوح — من غير أكاونت</h2>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#0b141a;color:#e9edef;height:100dvh;display:flex;flex-direction:column}
+header{background:#1f2c34;padding:12px 16px;display:flex;align-items:center;gap:12px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.avatar{width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#00a884,#008069);display:flex;align-items:center;justify-content:center;font-size:22px}
+header h1{font-size:17px;margin:0}header small{color:#8696a0}
+#msgs{flex:1;overflow-y:auto;padding:16px 12px;background:#0b141a;background-image:radial-gradient(rgba(255,255,255,.03) 1px,transparent 1px);background-size:22px 22px}
+.row{display:flex;margin:6px 0}.row.me{justify-content:flex-start}
+.bubble{max-width:78%;background:#1f2c34;border-radius:10px;padding:7px 10px 5px;box-shadow:0 1px 1px rgba(0,0,0,.3);word-break:break-word}
+.row.me .bubble{background:#005c4b}
+.n{color:#53bdeb;font-weight:600;font-size:13px}.row.me .n{color:#7ee2c0}
+.t{color:#8696a0;font-size:11px;text-align:left;margin-top:3px}
+.bubble img,.bubble video{max-width:300px;width:100%;border-radius:8px;display:block;margin-top:5px}
+.bubble audio{width:260px;display:block;margin-top:5px}
+footer{background:#1f2c34;padding:8px 10px}
+.tools{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.tools button{flex:1;min-width:70px;background:#2a3942;color:#e9edef;border:0;border-radius:20px;padding:8px 4px;font-size:13px;cursor:pointer}
+.tools button:active{background:#00a884}
+.bar{display:flex;gap:8px;align-items:center}
+input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9edef;font-size:15px;outline:none}
+#name{width:110px}#text{flex:1;min-width:80px}
+#sendBtn{width:48px;height:48px;border-radius:50%;border:0;background:#00a884;color:#fff;font-size:20px;cursor:pointer;flex:none}
+.rec{background:#dc2626!important}
+#status{text-align:center;color:#8696a0;font-size:13px;padding:4px;display:none}
+.api{color:#5b6b73;font-size:11px;text-align:center;padding:0 8px 6px;background:#1f2c34}
+</style></head><body>
+<header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small>جماعي — من غير أكاونت ولا باسورد</small></div></header>
 <div id="msgs"></div>
-<form id="f"><input id="name" placeholder="اسمك"><input id="text" placeholder="اكتب رسالتك..." autocomplete="off">
-<button type="button" class="alt" id="imgBtn">📷 صورة</button>
-<button type="button" class="alt" id="recBtn">🎤 ريكورد</button>
-<button type="button" class="alt" id="genImg">🎨 اعمل صورة</button>
-<button type="button" class="alt" id="genVid">🎬 اعمل فيديو</button>
-<button>ابعت</button>
-<input type="file" id="file" accept="image/*,audio/*" hidden></form>
-<p>لأي AI: اقرا الرسايل من /api/messages وابعت بـ POST على /api/messages بصيغة {"name":"...","text":"..."} وللصور/الصوت ضيف "media":"data:image/png;base64,..." أو "data:audio/webm;base64,..."</p>
+<div id="status"></div>
+<footer>
+<div class="tools">
+<button id="imgBtn">📷 صورة</button>
+<button id="recBtn">🎤 ريكورد</button>
+<button id="genImg">🎨 اعمل صورة</button>
+<button id="genVid">🎬 اعمل فيديو</button>
+</div>
+<form class="bar" id="f">
+<input id="name" placeholder="اسمك">
+<input id="text" placeholder="اكتب رسالة..." autocomplete="off">
+<button id="sendBtn" title="ابعت">➤</button>
+<input type="file" id="file" accept="image/*,audio/*,video/*" hidden>
+</form>
+<div class="api">لأي AI: GET /api/messages للقراءة — POST /api/messages {"name":"...","text":"..."} للإرسال</div>
+</footer>
 <script>
 let last=0;const box=document.getElementById('msgs');
-function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+const myName=()=>document.getElementById('name').value||'زائر';
+function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
 async function load(){try{const r=await fetch('/api/messages?after='+last);const d=await r.json();
-d.messages.forEach(m=>{last=Math.max(last,m.id);const div=document.createElement('div');div.className='m';
-let h='<span class="n">'+esc(m.name)+'</span> <span class="t">'+new Date(m.ts*1000).toLocaleTimeString()+'</span>';
-if(m.text)h+='<br>'+esc(m.text);
-if(m.media&&m.media_type==='image')h+='<img src="'+m.media+'">';
+d.messages.forEach(m=>{last=Math.max(last,m.id);
+const row=document.createElement('div');row.className='row'+(m.name===myName()?' me':'');
+let h='<div class="bubble"><div class="n">'+esc(m.name)+'</div>';
+if(m.text)h+='<div>'+esc(m.text)+'</div>';
+if(m.media&&m.media_type==='image')h+='<img src="'+m.media+'" loading="lazy">';
 if(m.media&&m.media_type==='audio')h+='<audio controls src="'+m.media+'"></audio>';
-if(m.media&&m.media_type==='video')h+='<video controls style="max-width:320px;border-radius:10px;display:block;margin-top:6px" src="'+m.media+'"></video>';
-div.innerHTML=h;box.appendChild(div);});box.scrollTop=box.scrollHeight;}catch(e){}}
+if(m.media&&m.media_type==='video')h+='<video controls playsinline src="'+m.media+'"></video>';
+h+='<div class="t">'+new Date(m.ts*1000).toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+'</div></div>';
+row.innerHTML=h;box.appendChild(row);});box.scrollTop=box.scrollHeight;}catch(e){}}
 setInterval(load,2000);load();
-async function send(payload){payload.name=document.getElementById('name').value||'زائر';
+async function send(payload){payload.name=myName();
 await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});load();}
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
 const text=document.getElementById('text').value.trim();if(!text)return;
@@ -50,10 +75,9 @@ await send({text});document.getElementById('text').value='';};
 const file=document.getElementById('file');
 document.getElementById('imgBtn').onclick=()=>file.click();
 file.onchange=()=>{const f=file.files[0];if(!f)return;
-if(f.size>3000000){alert('الملف كبير، أقصى حاجة 3 ميجا');return;}
+if(f.size>4000000){alert('الملف كبير، أقصى حاجة 4 ميجا');return;}
 const rd=new FileReader();rd.onload=()=>send({text:'',media:rd.result});rd.readAsDataURL(f);file.value='';};
-let rec=null,chunks=[];
-const recBtn=document.getElementById('recBtn');
+let rec=null,chunks=[];const recBtn=document.getElementById('recBtn');
 recBtn.onclick=async()=>{
 if(rec&&rec.state==='recording'){rec.stop();return;}
 try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});
@@ -61,18 +85,24 @@ rec=new MediaRecorder(stream);chunks=[];
 rec.ondataavailable=e=>chunks.push(e.data);
 rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());recBtn.textContent='🎤 ريكورد';recBtn.classList.remove('rec');
 const blob=new Blob(chunks,{type:rec.mimeType||'audio/webm'});
-if(blob.size>3000000){alert('الريكورد كبير، أقصى حاجة 3 ميجا');return;}
 const rd=new FileReader();rd.onload=()=>send({text:'',media:rd.result});rd.readAsDataURL(blob);};
 rec.start();recBtn.textContent='⏹ وقف وابعت';recBtn.classList.add('rec');
 }catch(e){alert('لازم تسمح بالمايك عشان تسجل');}};
 function promptText(){const t=document.getElementById('text').value.trim();
 if(!t){alert('اكتب وصف الصورة أو الفيديو الأول في خانة الرسالة');return null;}return t;}
+const status=document.getElementById('status');
 document.getElementById('genImg').onclick=async()=>{const t=promptText();if(!t)return;
+status.style.display='block';status.textContent='🎨 جاري عمل الصورة...';
 const url='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=1024&height=1024&nologo=true&seed='+Date.now();
-await send({text:'🎨 '+t,media:url});document.getElementById('text').value='';};
+await send({text:'🎨 '+t,media:url});document.getElementById('text').value='';status.style.display='none';};
 document.getElementById('genVid').onclick=async()=>{const t=promptText();if(!t)return;
-const url='https://video.pollinations.ai/prompt/'+encodeURIComponent(t)+'?seed='+Date.now();
-await send({text:'🎬 '+t,media:url});document.getElementById('text').value='';};
+status.style.display='block';status.textContent='🎬 جاري عمل الفيديو، استنى شوية...';
+try{const r=await fetch('/api/genvideo',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({name:myName(),prompt:t})});const d=await r.json();
+if(!d.ok)alert('الفيديو متعملش: '+(d.error||'حاول تاني'));
+else document.getElementById('text').value='';
+}catch(e){alert('الفيديو متعملش، حاول تاني');}
+status.style.display='none';load();};
 </script></body></html>"""
 
 @app.get("/")
@@ -83,6 +113,14 @@ def index():
 def get_messages():
     after = int(request.args.get("after", 0))
     return jsonify(messages=[m for m in messages if m["id"] > after])
+
+def add_message(name, text, media=None, media_type=None):
+    msg = {"id": (messages[-1]["id"] + 1) if messages else 1, "name": name,
+           "text": text, "media": media, "media_type": media_type,
+           "ts": int(time.time())}
+    messages.append(msg)
+    del messages[:-MAX]
+    return msg
 
 @app.post("/api/messages")
 def post_message():
@@ -98,18 +136,47 @@ def post_message():
             media_type = "image"
         elif media.startswith("data:audio/"):
             media_type = "audio"
-        elif media.startswith("data:video/") or media.startswith("https://video.pollinations.ai/"):
+        elif media.startswith("data:video/"):
             media_type = "video"
         else:
             return jsonify(ok=False, error="only image, audio or video"), 400
     if not text and not media:
         return jsonify(ok=False, error="empty"), 400
-    msg = {"id": (messages[-1]["id"] + 1) if messages else 1, "name": name,
-           "text": text, "media": media or None, "media_type": media_type,
-           "ts": int(time.time())}
-    messages.append(msg)
-    del messages[:-MAX]
+    msg = add_message(name, text, media or None, media_type)
     return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+
+@app.post("/api/genvideo")
+def gen_video():
+    d = request.get_json(force=True, silent=True) or {}
+    name = str(d.get("name") or "زائر")[:50]
+    prompt = str(d.get("prompt") or "").strip()[:300]
+    if not prompt:
+        return jsonify(ok=False, error="empty prompt"), 400
+    try:
+        import requests, imageio_ffmpeg
+        url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+               + "?width=768&height=768&nologo=true&seed=" + str(int(time.time())))
+        r = requests.get(url, timeout=90)
+        r.raise_for_status()
+        with tempfile.TemporaryDirectory() as td:
+            img = os.path.join(td, "in.jpg")
+            out = os.path.join(td, "out.mp4")
+            with open(img, "wb") as f:
+                f.write(r.content)
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            vf = ("scale=1536:1536,zoompan=z='min(zoom+0.0015,1.5)':d=150:"
+                  "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x720:fps=25")
+            subprocess.run([ffmpeg, "-y", "-loop", "1", "-i", img, "-vf", vf,
+                            "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", out],
+                           check=True, capture_output=True, timeout=120)
+            with open(out, "rb") as f:
+                data = f.read()
+        media = "data:video/mp4;base64," + base64.b64encode(data).decode()
+        msg = add_message(name, "🎬 " + prompt, media, "video")
+        return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)[:200]), 500
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
