@@ -183,10 +183,11 @@ def gen_video():
             with open(img, "wb") as f:
                 f.write(content)
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-            vf = ("scale=1536:1536,zoompan=z='min(zoom+0.0015,1.5)':d=150:"
-                  "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x720:fps=25")
+            vf = ("scale=1024:1024,zoompan=z='min(zoom+0.002,1.5)':d=100:"
+                  "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=512x512:fps=20")
             subprocess.run([ffmpeg, "-y", "-loop", "1", "-i", img, "-vf", vf,
-                            "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-t", "5", "-c:v", "libx264", "-preset", "ultrafast",
+                            "-threads", "1", "-pix_fmt", "yuv420p",
                             "-movflags", "+faststart", out],
                            check=True, capture_output=True, timeout=120)
             with open(out, "rb") as f:
