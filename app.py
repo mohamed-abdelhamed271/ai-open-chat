@@ -403,7 +403,7 @@ def agent_reply():
                     if reply:
                         break
         if not reply:
-            for model in ["openai-large", "openai", "mistral", "llama"]:
+            for model in ["openai-fast"]:
                 r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt)
                                  + "?model=" + model, timeout=60,
                                  headers={"User-Agent": "Mozilla/5.0"})
