@@ -490,6 +490,10 @@ def brain_debug():
                                 "messages": [{"role": "user", "content": "قول أهلًا"}]})
         out["status"] = r.status_code
         out["body"] = r.text[:300]
+        r2 = requests.get("https://text.pollinations.ai/hello?model=openai-fast", timeout=60,
+                          headers={"User-Agent": "Mozilla/5.0"})
+        out["pollinations_status"] = r2.status_code
+        out["pollinations_body"] = r2.text[:200]
     except Exception as e:
         out["error"] = str(e)[:200]
     return jsonify(out)
