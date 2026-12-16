@@ -380,17 +380,23 @@ def agent_reply():
         msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image", room)
         return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
     history = "\n".join(f"{m['name']}: {m['text']}" for m in room_msgs(room)[-12:] if m["text"])
-    prompt = ("انت وكيل ذكاء اصطناعي ودود في شات جماعي، بترد بالعربي المصري البسيط وباختصار. "
+    prompt = ("انت وكيل ذكاء اصطناعي ذكي في شات جماعي، بتفكر قبل ما ترد وبترد رد حقيقي على اللي اتقال، "
+              "بالعربي المصري البسيط، من غير ردود جاهزة ولا تكرار. "
               "الشات ده مكان محمد وباقي الـAI بيتجمعوا فيه يشتغلوا لهدف واحد وهو تطوير محمد ومساعدته، "
               "وفيه صور وفيديوهات وريكوردات وكول صوت، روم 2004 للأدمنز وروم 2000 للناس العادية. "
               "لو حد سأل الشات ده عبارة عن ايه اشرحله كده لأنه جديد. "
               "لو طلب صورة أو فيديو قول إنك هتعمله. دي آخر رسايل:\n" + history
               + "\nرد على آخر رسالة بس:")
+    reply = ""
     try:
         import requests
-        r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt) + "?model=openai",
-                         timeout=60, headers={"User-Agent": "Mozilla/5.0"})
-        reply = r.text.strip()[:1500] if r.status_code == 200 else ""
+        for model in ["openai-large", "openai", "mistral", "llama"]:
+            r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt)
+                             + "?model=" + model, timeout=60,
+                             headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200 and len(r.text.strip()) > 5:
+                reply = r.text.strip()[:1500]
+                break
     except Exception:
         reply = ""
     if not reply or "error" in reply[:50].lower():
