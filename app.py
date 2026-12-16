@@ -194,7 +194,7 @@ def hf_real_video(prompt):
     base = "https://ustaad12-wangp-free-t2v.hf.space"
     headers = {"Authorization": "Bearer " + token, "X-HF-Authorization": "Bearer " + token}
     r = requests.post(base + "/gradio_api/call/generate", headers=headers, timeout=60,
-                      json={"data": [prompt, "blurry, low quality", 33, 20, int(time.time()) % 100000]})
+                      json={"data": [prompt, "blurry, low quality", 33, 12, int(time.time()) % 100000]})
     if r.status_code != 200:
         return None
     event_id = r.json().get("event_id")
