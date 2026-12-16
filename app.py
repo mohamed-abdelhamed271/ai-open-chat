@@ -219,6 +219,34 @@ def hf_real_video(prompt):
                 return None
     return None
 
+@app.get("/api/videodebug")
+def video_debug():
+    import requests
+    token = os.environ.get("HF_TOKEN", "")
+    out = {"token_set": bool(token)}
+    if token:
+        headers = {"Authorization": "Bearer " + token, "X-HF-Authorization": "Bearer " + token}
+        base = "https://ustaad12-wangp-free-t2v.hf.space"
+        try:
+            r = requests.post(base + "/gradio_api/call/generate", headers=headers, timeout=60,
+                              json={"data": ["a cat running", "blurry", 17, 8, 42]})
+            out["call_status"] = r.status_code
+            out["call_body"] = r.text[:300]
+            if r.status_code == 200:
+                eid = r.json().get("event_id")
+                with requests.get(base + "/gradio_api/call/generate/" + eid,
+                                  headers=headers, timeout=120, stream=True) as s:
+                    lines = []
+                    for line in s.iter_lines(decode_unicode=True):
+                        if line:
+                            lines.append(line[:300])
+                        if len(lines) > 6:
+                            break
+                    out["stream"] = lines
+        except Exception as e:
+            out["error"] = str(e)[:300]
+    return jsonify(out)
+
 @app.post("/api/genvideo")
 def gen_video():
     d = request.get_json(force=True, silent=True) or {}
