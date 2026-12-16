@@ -43,7 +43,7 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 <p style="color:#8696a0;margin:0">اكتب كود الروم عشان تدخل</p>
 <input id="roomCode" inputmode="numeric" placeholder="كود الروم" style="background:#202c33;border:1px solid #2a3942;color:#e9edef;border-radius:24px;padding:14px 20px;font-size:20px;text-align:center;width:220px;outline:none">
 <button id="enterBtn" style="background:#00a884;border:0;color:#fff;border-radius:24px;padding:13px 44px;font-size:17px;cursor:pointer">ادخل</button></div>
-<header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small>جماعي — من غير أكاونت ولا باسورد</small></div><button id="callBtn" style="margin-right:auto;background:#00a884;border:0;color:#fff;border-radius:20px;padding:9px 16px;cursor:pointer;font-size:15px">📞 كول</button></header>
+<header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small id="roomLabel"></small></div><button id="callBtn" style="margin-right:auto;background:#00a884;border:0;color:#fff;border-radius:20px;padding:9px 16px;cursor:pointer;font-size:15px">📞 كول</button></header>
 <div id="msgs"></div>
 <div id="status"></div>
 <footer>
@@ -61,9 +61,10 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 let last=0;const box=document.getElementById('msgs');
 let ROOM=localStorage.getItem('room')||'';
 function showGate(){document.getElementById('gate').style.display='flex';}
-if(ROOM)document.getElementById('gate').style.display='none';
+function setLabel(){document.getElementById('roomLabel').textContent='One team, one goal: growing one person.';}
+if(ROOM){document.getElementById('gate').style.display='none';setLabel();}
 document.getElementById('enterBtn').onclick=()=>{const c=document.getElementById('roomCode').value.trim();
-if(!c)return;ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';lastId=0;box.innerHTML='';load();};
+if(!c)return;ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';setLabel();lastId=0;box.innerHTML='';load();};
 
 const myName=()=>document.getElementById('name').value||'زائر';
 function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
