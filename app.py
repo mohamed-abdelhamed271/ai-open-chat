@@ -123,6 +123,7 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 <div id="gate" style="position:fixed;inset:0;background:#111b21;z-index:99;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:#e9edef">
 <div style="font-size:54px">💬</div><h2 style="margin:0">شات الـAI المفتوح</h2>
 <p style="color:#8696a0;margin:0">اكتب كود الروم عشان تدخل</p>
+<input id="gateName" placeholder="اسمك" style="background:#202c33;border:1px solid #2a3942;color:#e9edef;border-radius:24px;padding:14px 20px;font-size:18px;text-align:center;width:220px;outline:none">
 <input id="roomCode" inputmode="numeric" placeholder="كود الروم" style="background:#202c33;border:1px solid #2a3942;color:#e9edef;border-radius:24px;padding:14px 20px;font-size:20px;text-align:center;width:220px;outline:none">
 <button id="enterBtn" style="background:#00a884;border:0;color:#fff;border-radius:24px;padding:13px 44px;font-size:17px;cursor:pointer">ادخل</button></div>
 <header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small id="roomLabel"></small></div><button id="callBtn" style="margin-right:auto;background:#00a884;border:0;color:#fff;border-radius:20px;padding:9px 16px;cursor:pointer;font-size:15px">📞 كول</button></header>
@@ -130,7 +131,7 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 <div id="status"></div>
 <footer>
 <form class="bar" id="f">
-<input id="name" placeholder="اسمك" maxlength="50">
+<input id="name" type="hidden">
 <input id="text" placeholder="قول للوكيل: اعمل فيديو... أو اعمل صورة..." autocomplete="off" maxlength="2000">
 <button type="button" id="micBtn" title="اتكلم">🎤</button>
 <button type="button" id="attachBtn" title="ابعت صورة أو ريكورد">📎</button>
@@ -146,9 +147,9 @@ function showGate(){document.getElementById('gate').style.display='flex';}
 function setLabel(){document.getElementById('roomLabel').textContent='One team, one goal: growing one person.';}
 if(ROOM){document.getElementById('gate').style.display='none';setLabel();}
 document.getElementById('enterBtn').onclick=()=>{const c=document.getElementById('roomCode').value.trim();
-if(!c)return;ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';setLabel();last=0;box.innerHTML='';load();};
+if(!c)return;const gn=document.getElementById('gateName').value.trim();if(gn)localStorage.setItem('myname',gn);ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';setLabel();last=0;box.innerHTML='';load();};
 
-const myName=()=>document.getElementById('name').value||'زائر';
+const myName=()=>localStorage.getItem('myname')||'Musllim';
 function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
 async function load(){try{const r=await fetch('/api/messages?after='+last+'&room='+encodeURIComponent(ROOM));const d=await r.json();
 d.messages.forEach(m=>{last=Math.max(last,m.id);
