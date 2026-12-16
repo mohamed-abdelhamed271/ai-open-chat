@@ -391,13 +391,25 @@ def agent_reply():
     reply = ""
     try:
         import requests
-        for model in ["openai-large", "openai", "mistral", "llama"]:
-            r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt)
-                             + "?model=" + model, timeout=60,
-                             headers={"User-Agent": "Mozilla/5.0"})
-            if r.status_code == 200 and len(r.text.strip()) > 5:
-                reply = r.text.strip()[:1500]
-                break
+        token = os.environ.get("HF_TOKEN", "")
+        if token:
+            for model in ["meta-llama/Llama-3.1-8B-Instruct", "Qwen/Qwen2.5-7B-Instruct"]:
+                r = requests.post("https://router.huggingface.co/v1/chat/completions",
+                                  headers={"Authorization": "Bearer " + token}, timeout=90,
+                                  json={"model": model, "max_tokens": 400,
+                                        "messages": [{"role": "user", "content": prompt}]})
+                if r.status_code == 200:
+                    reply = r.json()["choices"][0]["message"]["content"].strip()[:1500]
+                    if reply:
+                        break
+        if not reply:
+            for model in ["openai-large", "openai", "mistral", "llama"]:
+                r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt)
+                                 + "?model=" + model, timeout=60,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+                if r.status_code == 200 and len(r.text.strip()) > 5:
+                    reply = r.text.strip()[:1500]
+                    break
     except Exception:
         reply = ""
     if not reply or "error" in reply[:50].lower():
