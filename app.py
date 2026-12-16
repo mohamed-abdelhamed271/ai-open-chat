@@ -209,12 +209,25 @@ def hf_real_video(prompt):
                     data = _json.loads(line[5:].strip())
                 except Exception:
                     continue
-                items = data if isinstance(data, list) else [data]
-                for it in items:
-                    if isinstance(it, dict) and it.get("url"):
-                        v = requests.get(it["url"], headers=headers, timeout=120)
-                        if v.status_code == 200 and len(v.content) > 10000:
-                            return v.content
+                def find_url(o):
+                    if isinstance(o, dict):
+                        if o.get("url"):
+                            return o["url"]
+                        for v in o.values():
+                            u = find_url(v)
+                            if u:
+                                return u
+                    if isinstance(o, list):
+                        for v in o:
+                            u = find_url(v)
+                            if u:
+                                return u
+                    return None
+                url = find_url(data)
+                if url:
+                    v = requests.get(url, headers=headers, timeout=120)
+                    if v.status_code == 200 and len(v.content) > 10000:
+                        return v.content
             if line and "error" in line:
                 return None
     return None
