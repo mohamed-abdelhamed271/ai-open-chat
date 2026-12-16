@@ -154,9 +154,15 @@ def gen_video():
         return jsonify(ok=False, error="empty prompt"), 400
     try:
         import requests, imageio_ffmpeg
-        url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
-               + "?width=768&height=768&nologo=true&seed=" + str(int(time.time())))
-        r = requests.get(url, timeout=90)
+        r = None
+        for attempt in range(4):
+            url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+                   + "?width=768&height=768&nologo=true&model=turbo&referrer=ai-open-chat&seed="
+                   + str(int(time.time()) + attempt))
+            r = requests.get(url, timeout=90, headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200 and len(r.content) > 5000:
+                break
+            time.sleep(3)
         r.raise_for_status()
         with tempfile.TemporaryDirectory() as td:
             img = os.path.join(td, "in.jpg")
