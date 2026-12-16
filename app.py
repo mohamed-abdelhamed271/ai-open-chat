@@ -185,6 +185,40 @@ def agent_reply():
     msg = add_message("🤖 الوكيل", reply)
     return jsonify(ok=True, message=msg)
 
+def hf_real_video(prompt):
+    """Real text-to-video via a free Wan2.1 ZeroGPU Hugging Face Space."""
+    import requests
+    token = os.environ.get("HF_TOKEN", "")
+    if not token:
+        return None
+    base = "https://ustaad12-wangp-free-t2v.hf.space"
+    headers = {"Authorization": "Bearer " + token, "X-HF-Authorization": "Bearer " + token}
+    r = requests.post(base + "/gradio_api/call/generate", headers=headers, timeout=60,
+                      json={"data": [prompt, "blurry, low quality", 33, 20, int(time.time()) % 100000]})
+    if r.status_code != 200:
+        return None
+    event_id = r.json().get("event_id")
+    if not event_id:
+        return None
+    with requests.get(base + "/gradio_api/call/generate/" + event_id,
+                      headers=headers, timeout=300, stream=True) as s:
+        for line in s.iter_lines(decode_unicode=True):
+            if line and line.startswith("data:") and "url" in line:
+                import json as _json
+                try:
+                    data = _json.loads(line[5:].strip())
+                except Exception:
+                    continue
+                items = data if isinstance(data, list) else [data]
+                for it in items:
+                    if isinstance(it, dict) and it.get("url"):
+                        v = requests.get(it["url"], headers=headers, timeout=120)
+                        if v.status_code == 200 and len(v.content) > 10000:
+                            return v.content
+            if line and "error" in line:
+                return None
+    return None
+
 @app.post("/api/genvideo")
 def gen_video():
     d = request.get_json(force=True, silent=True) or {}
@@ -192,6 +226,14 @@ def gen_video():
     prompt = str(d.get("prompt") or "").strip()[:300]
     if not prompt:
         return jsonify(ok=False, error="empty prompt"), 400
+    try:
+        real = hf_real_video(prompt)
+        if real:
+            media = "data:video/mp4;base64," + base64.b64encode(real).decode()
+            msg = add_message(name, "🎬 " + prompt, media, "video")
+            return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+    except Exception:
+        pass
     try:
         import requests, imageio_ffmpeg
         image_data = d.get("image") or ""
