@@ -43,6 +43,7 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 <button id="recBtn">🎤 ريكورد</button>
 <button id="genImg">🎨 اعمل صورة</button>
 <button id="genVid">🎬 اعمل فيديو</button>
+<button id="agentBtn">🤖 الوكيل: شغال</button>
 </div>
 <form class="bar" id="f">
 <input id="name" placeholder="اسمك">
@@ -69,9 +70,15 @@ row.innerHTML=h;box.appendChild(row);});box.scrollTop=box.scrollHeight;}catch(e)
 setInterval(load,2000);load();
 async function send(payload){payload.name=myName();
 await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});load();}
+let agentOn=true;const agentBtn=document.getElementById('agentBtn');
+agentBtn.onclick=()=>{agentOn=!agentOn;agentBtn.textContent=agentOn?'🤖 الوكيل: شغال':'🤖 الوكيل: واقف';};
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
 const text=document.getElementById('text').value.trim();if(!text)return;
-await send({text});document.getElementById('text').value='';};
+await send({text});document.getElementById('text').value='';
+if(agentOn){status.style.display='block';status.textContent='🤖 الوكيل بيكتب...';
+try{await fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({name:myName(),text})});}catch(e){}
+status.style.display='none';load();}};
 const file=document.getElementById('file');
 document.getElementById('imgBtn').onclick=()=>file.click();
 file.onchange=()=>{const f=file.files[0];if(!f)return;
@@ -148,6 +155,35 @@ def post_message():
         return jsonify(ok=False, error="empty"), 400
     msg = add_message(name, text, media or None, media_type)
     return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+
+@app.post("/api/agent")
+def agent_reply():
+    d = request.get_json(force=True, silent=True) or {}
+    text = str(d.get("text") or "").strip()[:1000]
+    if not text:
+        return jsonify(ok=False, error="empty"), 400
+    # image / video requests
+    low = text.lower()
+    if any(w in text for w in ["اعمل صورة", "ارسم", "صورة ل", "صوره ل"]) or "draw" in low:
+        url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(text)
+               + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
+        msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image")
+        return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+    history = "\n".join(f"{m['name']}: {m['text']}" for m in messages[-12:] if m["text"])
+    prompt = ("انت وكيل ذكاء اصطناعي ودود في شات جماعي، بترد بالعربي المصري البسيط وباختصار. "
+              "لو طلب صورة أو فيديو قول إنك هتعمله. دي آخر رسايل:\n" + history
+              + "\nرد على آخر رسالة بس:")
+    try:
+        import requests
+        r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt) + "?model=openai",
+                         timeout=60, headers={"User-Agent": "Mozilla/5.0"})
+        reply = r.text.strip()[:1500] if r.status_code == 200 else ""
+    except Exception:
+        reply = ""
+    if not reply:
+        reply = "أهلًا بيك ❤️ أنا الوكيل، اكتبلي اللي عايزه وأنا أساعدك، أو اطلب صورة وهعملها لك."
+    msg = add_message("🤖 الوكيل", reply)
+    return jsonify(ok=True, message=msg)
 
 @app.post("/api/genvideo")
 def gen_video():
