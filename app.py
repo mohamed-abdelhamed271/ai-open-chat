@@ -1,14 +1,96 @@
-import os, time, base64, subprocess, tempfile, urllib.parse
+import os, time, base64, subprocess, tempfile, urllib.parse, sqlite3, threading
 from flask import Flask, request, jsonify, Response
 
 app = Flask(__name__)
-rooms = {}
 signals = []
 
-def room_msgs(room):
-    return rooms.setdefault(room, [])
-MAX = 500
+# ---------- التخزين: SQLite في ملف ----------
+DB_PATH = os.environ.get("DB_PATH") or os.path.join("data", "chat.db")
+MAX = 500            # آخر 500 رسالة لكل روم، زي الأول
 MAX_MEDIA = 6_000_000
+MAX_NAME = 50
+MAX_TEXT = 2000
+
+_db_lock = threading.Lock()
+
+
+def _db():
+    d = os.path.dirname(os.path.abspath(DB_PATH))
+    if d:
+        os.makedirs(d, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _query(sql, args=()):
+    c = _db()
+    try:
+        return c.execute(sql, args).fetchall()
+    finally:
+        c.close()
+
+
+def _exec(sql, args=()):
+    c = _db()
+    try:
+        cur = c.execute(sql, args)
+        c.commit()
+        return cur.lastrowid
+    finally:
+        c.close()
+
+
+def init_db():
+    _exec("PRAGMA journal_mode=WAL")
+    _exec("""CREATE TABLE IF NOT EXISTS messages(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        room TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        text TEXT NOT NULL DEFAULT '',
+        media TEXT,
+        media_type TEXT,
+        ts INTEGER NOT NULL)""")
+    _exec("CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room, id)")
+
+
+init_db()
+
+
+def room_msgs(room):
+    rows = _query("SELECT id, name, text, media, media_type, ts FROM messages "
+                  "WHERE room=? ORDER BY id", (room,))
+    return [dict(r) for r in rows]
+
+
+# ---------- rate limit بسيط في الذاكرة ----------
+RATE_LIMIT = 10      # 10 رسايل
+RATE_WINDOW = 60     # في الدقيقة، لكل IP
+_rl = {}
+_rl_lock = threading.Lock()
+
+
+def client_ip():
+    fwd = request.headers.get("X-Forwarded-For", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.remote_addr or "?"
+
+
+def rate_limited():
+    ip = client_ip()
+    now = time.time()
+    with _rl_lock:
+        if len(_rl) > 5000:
+            for k in [k for k, v in _rl.items() if not v or now - v[-1] > RATE_WINDOW]:
+                _rl.pop(k, None)
+        hits = [t for t in _rl.get(ip, []) if now - t < RATE_WINDOW]
+        if len(hits) >= RATE_LIMIT:
+            _rl[ip] = hits
+            return True
+        hits.append(now)
+        _rl[ip] = hits
+    return False
 
 HTML = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -48,8 +130,8 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 <div id="status"></div>
 <footer>
 <form class="bar" id="f">
-<input id="name" placeholder="اسمك">
-<input id="text" placeholder="قول للوكيل: اعمل فيديو... أو اعمل صورة..." autocomplete="off">
+<input id="name" placeholder="اسمك" maxlength="50">
+<input id="text" placeholder="قول للوكيل: اعمل فيديو... أو اعمل صورة..." autocomplete="off" maxlength="2000">
 <button type="button" id="micBtn" title="اتكلم">🎤</button>
 <button type="button" id="attachBtn" title="ابعت صورة أو ريكورد">📎</button>
 <button id="sendBtn" title="ابعت">➤</button>
@@ -64,11 +146,11 @@ function showGate(){document.getElementById('gate').style.display='flex';}
 function setLabel(){document.getElementById('roomLabel').textContent='One team, one goal: growing one person.';}
 if(ROOM){document.getElementById('gate').style.display='none';setLabel();}
 document.getElementById('enterBtn').onclick=()=>{const c=document.getElementById('roomCode').value.trim();
-if(!c)return;ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';setLabel();lastId=0;box.innerHTML='';load();};
+if(!c)return;ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';setLabel();last=0;box.innerHTML='';load();};
 
 const myName=()=>document.getElementById('name').value||'زائر';
 function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
-async function load(){try{const r=await fetch('/api/messages?after='+last);const d=await r.json();
+async function load(){try{const r=await fetch('/api/messages?after='+last+'&room='+encodeURIComponent(ROOM));const d=await r.json();
 d.messages.forEach(m=>{last=Math.max(last,m.id);
 const row=document.createElement('div');row.className='row'+(m.name===myName()?' me':'');
 let h='<div class="bubble"><div class="n">'+esc(m.name)+'</div>';
@@ -80,7 +162,10 @@ h+='<div class="t">'+new Date(m.ts*1000).toLocaleTimeString('ar-EG',{hour:'numer
 row.innerHTML=h;box.appendChild(row);});box.scrollTop=box.scrollHeight;}catch(e){}}
 setInterval(load,2000);load();
 async function send(payload){payload.name=myName();payload.room=ROOM;
-await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});load();}
+const r=await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+if(r.status===429){alert('هدّي شوية، بتبعت بسرعة أوي');return;}
+if(!r.ok){alert('الرسالة مش اتبعتت');return;}
+load();}
 const status=document.getElementById('status');
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
 const text=document.getElementById('text').value.trim();if(!text)return;
@@ -145,25 +230,36 @@ def index():
 
 @app.get("/api/messages")
 def get_messages():
-    after = int(request.args.get("after", 0))
-    room = request.args.get("room", "2004")
+    try:
+        after = int(request.args.get("after", 0))
+    except (TypeError, ValueError):
+        after = 0
+    room = str(request.args.get("room") or "2004")[:20]
     return jsonify(messages=[m for m in room_msgs(room) if m["id"] > after])
 
 def add_message(name, text, media=None, media_type=None, room="2004"):
-    msgs = room_msgs(room)
-    msg = {"id": (msgs[-1]["id"] + 1) if msgs else 1, "name": name,
-           "text": text, "media": media, "media_type": media_type,
-           "ts": int(time.time())}
-    msgs.append(msg)
-    del msgs[:-MAX]
-    return msg
+    ts = int(time.time())
+    with _db_lock:
+        mid = _exec("INSERT INTO messages(room, name, text, media, media_type, ts) "
+                    "VALUES(?,?,?,?,?,?)", (room, name, text, media, media_type, ts))
+        _exec("DELETE FROM messages WHERE room=? AND id NOT IN "
+              "(SELECT id FROM messages WHERE room=? ORDER BY id DESC LIMIT ?)",
+              (room, room, MAX))
+    return {"id": mid, "name": name, "text": text, "media": media,
+            "media_type": media_type, "ts": ts}
 
 @app.post("/api/messages")
 def post_message():
+    if rate_limited():
+        return jsonify(ok=False, error="too many messages"), 429, {"Retry-After": str(RATE_WINDOW)}
     d = request.get_json(force=True, silent=True) or {}
-    name = str(d.get("name") or "زائر")[:50]
+    name = str(d.get("name") or "").strip() or "زائر"
     room = str(d.get("room") or "2004")[:20]
-    text = str(d.get("text") or "").strip()[:2000]
+    text = str(d.get("text") or "").strip()
+    if len(name) > MAX_NAME:
+        return jsonify(ok=False, error="name too long"), 400
+    if len(text) > MAX_TEXT:
+        return jsonify(ok=False, error="text too long"), 400
     media = d.get("media") or ""
     media_type = None
     if media:
@@ -253,7 +349,10 @@ def clone_voice(text):
 
 @app.post("/api/agent")
 def agent_reply():
+    if rate_limited():
+        return jsonify(ok=False, error="too many messages"), 429, {"Retry-After": str(RATE_WINDOW)}
     d = request.get_json(force=True, silent=True) or {}
+    room = str(d.get("room") or "2004")[:20]
     text = str(d.get("text") or "").strip()[:1000]
     if not text:
         return jsonify(ok=False, error="empty"), 400
@@ -395,6 +494,7 @@ def video_debug():
 @app.post("/api/genvideo")
 def gen_video():
     d = request.get_json(force=True, silent=True) or {}
+    room = str(d.get("room") or "2004")[:20]
     name = str(d.get("name") or "زائر")[:50]
     prompt = str(d.get("prompt") or "").strip()[:300]
     if not prompt:
