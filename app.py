@@ -391,21 +391,29 @@ def agent_reply():
     reply = ""
     try:
         import requests
-        token = os.environ.get("HF_TOKEN", "")
-        if token:
-            for model in ["meta-llama/Llama-3.1-8B-Instruct", "Qwen/Qwen2.5-7B-Instruct"]:
-                r = requests.post("https://router.huggingface.co/v1/chat/completions",
-                                  headers={"Authorization": "Bearer " + token}, timeout=90,
+        endpoints = [
+            ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+             "Meta-Llama-3_3-70B-Instruct", {}),
+            ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+             "Qwen3.5-9B", {}),
+            ("https://ai-gateway.kilo.ai/api/v1/chat/completions",
+             "nvidia/nemotron-3.5-lightning:free", {}),
+        ]
+        for url, model, extra in endpoints:
+            try:
+                r = requests.post(url, timeout=90, headers={"User-Agent": "Mozilla/5.0"},
                                   json={"model": model, "max_tokens": 400,
                                         "messages": [{"role": "user", "content": prompt}]})
                 if r.status_code == 200:
                     reply = r.json()["choices"][0]["message"]["content"].strip()[:1500]
                     if reply:
                         break
+            except Exception:
+                continue
         if not reply:
-            for model in ["openai-fast"] * 6:
+            for _ in range(4):
                 r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt)
-                                 + "?model=" + model, timeout=60,
+                                 + "?model=openai-fast", timeout=60,
                                  headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code == 200 and len(r.text.strip()) > 5:
                     reply = r.text.strip()[:1500]
