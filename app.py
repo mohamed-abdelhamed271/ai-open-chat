@@ -38,16 +38,11 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 <div id="msgs"></div>
 <div id="status"></div>
 <footer>
-<div class="tools">
-<button id="imgBtn">📷 صورة</button>
-<button id="recBtn">🎤 ريكورد</button>
-<button id="genImg">🎨 اعمل صورة</button>
-<button id="genVid">🎬 اعمل فيديو</button>
-<button id="agentBtn">🤖 الوكيل: شغال</button>
-</div>
 <form class="bar" id="f">
 <input id="name" placeholder="اسمك">
-<input id="text" placeholder="اكتب رسالة..." autocomplete="off">
+<input id="text" placeholder="قول للوكيل: اعمل فيديو... أو اعمل صورة..." autocomplete="off">
+<button type="button" id="micBtn" title="اتكلم">🎤</button>
+<button type="button" id="attachBtn" title="ابعت صورة أو ريكورد">📎</button>
 <button id="sendBtn" title="ابعت">➤</button>
 <input type="file" id="file" accept="image/*,audio/*,video/*" hidden>
 </form>
@@ -70,50 +65,35 @@ row.innerHTML=h;box.appendChild(row);});box.scrollTop=box.scrollHeight;}catch(e)
 setInterval(load,2000);load();
 async function send(payload){payload.name=myName();
 await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});load();}
-let agentOn=true;const agentBtn=document.getElementById('agentBtn');
-agentBtn.onclick=()=>{agentOn=!agentOn;agentBtn.textContent=agentOn?'🤖 الوكيل: شغال':'🤖 الوكيل: واقف';};
+const status=document.getElementById('status');
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
 const text=document.getElementById('text').value.trim();if(!text)return;
 await send({text});document.getElementById('text').value='';
-if(agentOn){status.style.display='block';status.textContent='🤖 الوكيل بيكتب...';
+status.style.display='block';status.textContent='🤖 الوكيل شغال على طلبك...';
 try{await fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({name:myName(),text})});}catch(e){}
-status.style.display='none';load();}};
+status.style.display='none';load();};
 const file=document.getElementById('file');
-document.getElementById('imgBtn').onclick=()=>file.click();
+document.getElementById('attachBtn').onclick=()=>file.click();
 file.onchange=()=>{const f=file.files[0];if(!f)return;
 if(f.size>4000000){alert('الملف كبير، أقصى حاجة 4 ميجا');return;}
 const rd=new FileReader();rd.onload=()=>send({text:'',media:rd.result});rd.readAsDataURL(f);file.value='';};
-let rec=null,chunks=[];const recBtn=document.getElementById('recBtn');
-recBtn.onclick=async()=>{
+let rec=null,chunks=[];const micBtn=document.getElementById('micBtn');
+micBtn.onclick=async()=>{
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){const sr=new SR();sr.lang='ar-EG';micBtn.textContent='🔴';
+sr.onresult=e=>{document.getElementById('text').value=e.results[0][0].transcript;
+document.getElementById('f').requestSubmit();};
+sr.onend=()=>micBtn.textContent='🎤';sr.onerror=()=>micBtn.textContent='🎤';sr.start();return;}
 if(rec&&rec.state==='recording'){rec.stop();return;}
 try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});
 rec=new MediaRecorder(stream);chunks=[];
 rec.ondataavailable=e=>chunks.push(e.data);
-rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());recBtn.textContent='🎤 ريكورد';recBtn.classList.remove('rec');
+rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());micBtn.textContent='🎤';
 const blob=new Blob(chunks,{type:rec.mimeType||'audio/webm'});
 const rd=new FileReader();rd.onload=()=>send({text:'',media:rd.result});rd.readAsDataURL(blob);};
-rec.start();recBtn.textContent='⏹ وقف وابعت';recBtn.classList.add('rec');
-}catch(e){alert('لازم تسمح بالمايك عشان تسجل');}};
-function promptText(){const t=document.getElementById('text').value.trim();
-if(!t){alert('اكتب وصف الصورة أو الفيديو الأول في خانة الرسالة');return null;}return t;}
-const status=document.getElementById('status');
-document.getElementById('genImg').onclick=async()=>{const t=promptText();if(!t)return;
-status.style.display='block';status.textContent='🎨 جاري عمل الصورة...';
-const url='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=1024&height=1024&nologo=true&seed='+Date.now();
-await send({text:'🎨 '+t,media:url});document.getElementById('text').value='';status.style.display='none';};
-document.getElementById('genVid').onclick=async()=>{const t=promptText();if(!t)return;
-status.style.display='block';status.textContent='🎬 جاري عمل الفيديو، استنى شوية...';
-try{let imgData='';
-try{const imgUrl='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=768&height=768&nologo=true&seed='+Date.now();
-const ir=await fetch(imgUrl);if(ir.ok){const ib=await ir.blob();
-imgData=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(rd.result);rd.readAsDataURL(ib);});}}catch(e){}
-const r=await fetch('/api/genvideo',{method:'POST',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({name:myName(),prompt:t,image:imgData})});const d=await r.json();
-if(!d.ok)alert('الفيديو متعملش: '+(d.error||'حاول تاني'));
-else document.getElementById('text').value='';
-}catch(e){alert('الفيديو متعملش، حاول تاني');}
-status.style.display='none';load();};
+rec.start();micBtn.textContent='⏹';
+}catch(e){alert('لازم تسمح بالمايك');}};
 </script></body></html>"""
 
 @app.get("/")
@@ -164,7 +144,19 @@ def agent_reply():
         return jsonify(ok=False, error="empty"), 400
     # image / video requests
     low = text.lower()
-    if any(w in text for w in ["اعمل صورة", "ارسم", "صورة ل", "صوره ل"]) or "draw" in low:
+    if any(w in text for w in ["اعمل فيديو", "فيديو ل", "فديو"]) or "video" in low:
+        real = None
+        try:
+            real = hf_real_video(text)
+        except Exception:
+            pass
+        if real:
+            media = "data:video/mp4;base64," + base64.b64encode(real).decode()
+            msg = add_message("🤖 الوكيل", "🎬 " + text, media, "video")
+            return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+        msg = add_message("🤖 الوكيل", "الفيديو متعملش المرة دي، جرب تاني بعد شوية 🎬")
+        return jsonify(ok=True, message=msg)
+    if any(w in text for w in ["اعمل صورة", "ارسم", "صورة ل", "صوره ل", "ابعت صورة"]) or "draw" in low:
         url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(text)
                + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
         msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image")
