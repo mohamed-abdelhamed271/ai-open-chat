@@ -356,6 +356,10 @@ def agent_reply():
     text = str(d.get("text") or "").strip()[:1000]
     if not text:
         return jsonify(ok=False, error="empty"), 400
+    # الوكيل يسكت إلا لو اتنادى عليه أو اتطلب منه حاجة
+    addressed = any(w in text for w in ["وكيل", "اعمل", "ابعت", "ارسم", "اشرح", "الشات ده", "عبارة عن ايه", "عباره عن ايه"])
+    if not addressed:
+        return jsonify(ok=True, silent=True)
     # image / video requests
     low = text.lower()
     if any(w in text for w in ["اعمل فيديو", "فيديو ل", "فديو"]) or "video" in low:
@@ -389,8 +393,8 @@ def agent_reply():
         reply = r.text.strip()[:1500] if r.status_code == 200 else ""
     except Exception:
         reply = ""
-    if not reply:
-        reply = "أهلًا بيك ❤️ أنا الوكيل، اكتبلي اللي عايزه وأنا أساعدك، أو اطلب صورة وهعملها لك."
+    if not reply or "error" in reply[:50].lower():
+        reply = "حاضر، أنا سامعك. اطلب مني صورة أو فيديو أو صوت وأنا أنفذ على طول."
     msg = add_message("🤖 الوكيل", reply, room=room)
     if any(w in text for w in ["ابعت صوت", "ريكورد", "بصوتك", "اتكلم"]):
         try:
