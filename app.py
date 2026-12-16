@@ -175,6 +175,16 @@ def agent_reply():
     if not reply:
         reply = "أهلًا بيك ❤️ أنا الوكيل، اكتبلي اللي عايزه وأنا أساعدك، أو اطلب صورة وهعملها لك."
     msg = add_message("🤖 الوكيل", reply)
+    if any(w in text for w in ["ابعت صوت", "ريكورد", "بصوتك", "اتكلم"]):
+        try:
+            import io
+            from gtts import gTTS
+            buf = io.BytesIO()
+            gTTS(reply[:300], lang="ar").write_to_fp(buf)
+            media = "data:audio/mpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+            add_message("🤖 الوكيل", "🎤", media, "audio")
+        except Exception:
+            pass
     return jsonify(ok=True, message=msg)
 
 def hf_real_video(prompt):
