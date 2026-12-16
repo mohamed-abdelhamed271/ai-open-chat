@@ -4,17 +4,20 @@ from flask import Flask, request, jsonify, Response
 app = Flask(__name__)
 signals = []
 
-# ---------- التخزين: SQLite في ملف ----------
+# ---------- التخزين: Postgres دائم لو موجود، وإلا SQLite ----------
 DB_PATH = os.environ.get("DB_PATH") or os.path.join("data", "chat.db")
-MAX = 500            # آخر 500 رسالة لكل روم، زي الأول
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 MAX_MEDIA = 6_000_000
 MAX_NAME = 50
 MAX_TEXT = 2000
-
 _db_lock = threading.Lock()
-
+PG = bool(DATABASE_URL)
 
 def _db():
+    if PG:
+        import psycopg2, psycopg2.extras
+        return psycopg2.connect(DATABASE_URL, connect_timeout=10,
+                                cursor_factory=psycopg2.extras.RealDictCursor)
     d = os.path.dirname(os.path.abspath(DB_PATH))
     if d:
         os.makedirs(d, exist_ok=True)
@@ -22,40 +25,48 @@ def _db():
     conn.row_factory = sqlite3.Row
     return conn
 
+def _sql(sql):
+    return sql.replace("?", "%s") if PG else sql
 
 def _query(sql, args=()):
     c = _db()
     try:
-        return c.execute(sql, args).fetchall()
+        cur = c.cursor()
+        cur.execute(_sql(sql), args)
+        return cur.fetchall()
     finally:
         c.close()
-
 
 def _exec(sql, args=()):
     c = _db()
     try:
-        cur = c.execute(sql, args)
+        cur = c.cursor()
+        if PG and sql.strip().upper().startswith("INSERT"):
+            cur.execute(_sql(sql) + " RETURNING id", args)
+            rid = cur.fetchone()["id"]
+        else:
+            cur.execute(_sql(sql), args)
+            rid = getattr(cur, "lastrowid", None)
         c.commit()
-        return cur.lastrowid
+        return rid
     finally:
         c.close()
 
-
 def init_db():
-    _exec("PRAGMA journal_mode=WAL")
-    _exec("""CREATE TABLE IF NOT EXISTS messages(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        room TEXT NOT NULL,
-        name TEXT NOT NULL DEFAULT '',
-        text TEXT NOT NULL DEFAULT '',
-        media TEXT,
-        media_type TEXT,
-        ts INTEGER NOT NULL)""")
+    if PG:
+        _exec("""CREATE TABLE IF NOT EXISTS messages(
+            id SERIAL PRIMARY KEY, room TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+            media TEXT, media_type TEXT, ts BIGINT NOT NULL)""")
+    else:
+        _exec("PRAGMA journal_mode=WAL")
+        _exec("""CREATE TABLE IF NOT EXISTS messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+            media TEXT, media_type TEXT, ts INTEGER NOT NULL)""")
     _exec("CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room, id)")
 
-
 init_db()
-
 
 def room_msgs(room):
     rows = _query("SELECT id, name, text, media, media_type, ts FROM messages "
@@ -243,9 +254,6 @@ def add_message(name, text, media=None, media_type=None, room="2004"):
     with _db_lock:
         mid = _exec("INSERT INTO messages(room, name, text, media, media_type, ts) "
                     "VALUES(?,?,?,?,?,?)", (room, name, text, media, media_type, ts))
-        _exec("DELETE FROM messages WHERE room=? AND id NOT IN "
-              "(SELECT id FROM messages WHERE room=? ORDER BY id DESC LIMIT ?)",
-              (room, room, MAX))
     return {"id": mid, "name": name, "text": text, "media": media,
             "media_type": media_type, "ts": ts}
 
@@ -279,6 +287,30 @@ def post_message():
     msg = add_message(name, text, media or None, media_type, room)
     return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
 
+
+@app.post("/api/clear")
+def clear_room():
+    d = request.get_json(force=True, silent=True) or {}
+    room = str(d.get("room") or "2004")[:20]
+    with _db_lock:
+        _exec("DELETE FROM messages WHERE room=?", (room,))
+    return jsonify(ok=True)
+
+@app.get("/api/stream")
+def stream():
+    room = str(request.args.get("room") or "2004")[:20]
+    after = int(request.args.get("after", 0))
+    def gen():
+        last = after
+        while True:
+            msgs = [m for m in room_msgs(room) if m["id"] > last]
+            for m in msgs:
+                last = m["id"]
+                yield "data: " + __import__("json").dumps(m, ensure_ascii=False) + "\n\n"
+            yield ": ping\n\n"
+            time.sleep(1)
+    return Response(gen(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 @app.post("/api/signal")
 def post_signal():
@@ -380,7 +412,7 @@ def agent_reply():
                + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
         msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image", room)
         return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
-    history = "\n".join(f"{m['name']}: {m['text']}" for m in room_msgs(room)[-12:] if m["text"])
+    history = "\n".join(f"{m['name']}: {m['text']}" for m in room_msgs(room)[-20:] if m["text"])
     prompt = ("انت وكيل ذكاء اصطناعي ذكي في شات جماعي، بتفكر قبل ما ترد وبترد رد حقيقي على اللي اتقال، "
               "بالعربي المصري البسيط، من غير ردود جاهزة ولا تكرار. "
               "الشات ده مكان محمد وباقي الـAI بيتجمعوا فيه يشتغلوا لهدف واحد وهو تطوير محمد ومساعدته، "
@@ -391,7 +423,13 @@ def agent_reply():
     reply = ""
     try:
         import requests
-        endpoints = [
+        groq_key = os.environ.get("GROQ_KEY", "")
+        endpoints = []
+        if groq_key:
+            endpoints.append(("https://api.groq.com/openai/v1/chat/completions",
+                              "llama-3.3-70b-versatile",
+                              {"Authorization": "Bearer " + groq_key}))
+        endpoints += [
             ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
              "Meta-Llama-3_3-70B-Instruct", {}),
             ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
@@ -401,7 +439,8 @@ def agent_reply():
         ]
         for url, model, extra in endpoints:
             try:
-                r = requests.post(url, timeout=90, headers={"User-Agent": "Mozilla/5.0"},
+                r = requests.post(url, timeout=90,
+                                  headers={"User-Agent": "Mozilla/5.0", **extra},
                                   json={"model": model, "max_tokens": 400,
                                         "messages": [{"role": "user", "content": prompt}]})
                 if r.status_code == 200:

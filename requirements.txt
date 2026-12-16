@@ -4,3 +4,4 @@ requests
 pillow
 imageio-ffmpeg
 gtts
+psycopg2-binary
