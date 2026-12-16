@@ -97,8 +97,11 @@ const url='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=
 await send({text:'🎨 '+t,media:url});document.getElementById('text').value='';status.style.display='none';};
 document.getElementById('genVid').onclick=async()=>{const t=promptText();if(!t)return;
 status.style.display='block';status.textContent='🎬 جاري عمل الفيديو، استنى شوية...';
-try{const r=await fetch('/api/genvideo',{method:'POST',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({name:myName(),prompt:t})});const d=await r.json();
+try{const imgUrl='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=768&height=768&nologo=true&seed='+Date.now();
+const ib=await (await fetch(imgUrl)).blob();
+const imgData=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(rd.result);rd.readAsDataURL(ib);});
+const r=await fetch('/api/genvideo',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({name:myName(),prompt:t,image:imgData})});const d=await r.json();
 if(!d.ok)alert('الفيديو متعملش: '+(d.error||'حاول تاني'));
 else document.getElementById('text').value='';
 }catch(e){alert('الفيديو متعملش، حاول تاني');}
@@ -154,21 +157,20 @@ def gen_video():
         return jsonify(ok=False, error="empty prompt"), 400
     try:
         import requests, imageio_ffmpeg
-        r = None
-        for attempt in range(4):
+        image_data = d.get("image") or ""
+        if image_data.startswith("data:image/") and ";base64," in image_data:
+            content = base64.b64decode(image_data.split(";base64,", 1)[1])
+        else:
             url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
-                   + "?width=768&height=768&nologo=true&model=turbo&referrer=ai-open-chat&seed="
-                   + str(int(time.time()) + attempt))
+                   + "?width=768&height=768&nologo=true&seed=" + str(int(time.time())))
             r = requests.get(url, timeout=90, headers={"User-Agent": "Mozilla/5.0"})
-            if r.status_code == 200 and len(r.content) > 5000:
-                break
-            time.sleep(3)
-        r.raise_for_status()
+            r.raise_for_status()
+            content = r.content
         with tempfile.TemporaryDirectory() as td:
             img = os.path.join(td, "in.jpg")
             out = os.path.join(td, "out.mp4")
             with open(img, "wb") as f:
-                f.write(r.content)
+                f.write(content)
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             vf = ("scale=1536:1536,zoompan=z='min(zoom+0.0015,1.5)':d=150:"
                   "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x720:fps=25")
