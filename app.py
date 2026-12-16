@@ -2,8 +2,11 @@ import os, time, base64, subprocess, tempfile, urllib.parse
 from flask import Flask, request, jsonify, Response
 
 app = Flask(__name__)
-messages = []
+rooms = {}
 signals = []
+
+def room_msgs(room):
+    return rooms.setdefault(room, [])
 MAX = 500
 MAX_MEDIA = 6_000_000
 
@@ -35,6 +38,11 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 #status{text-align:center;color:#8696a0;font-size:13px;padding:4px;display:none}
 .api{color:#5b6b73;font-size:11px;text-align:center;padding:0 8px 6px;background:#1f2c34}
 </style></head><body>
+<div id="gate" style="position:fixed;inset:0;background:#111b21;z-index:99;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:#e9edef">
+<div style="font-size:54px">💬</div><h2 style="margin:0">شات الـAI المفتوح</h2>
+<p style="color:#8696a0;margin:0">اكتب كود الروم عشان تدخل</p>
+<input id="roomCode" inputmode="numeric" placeholder="كود الروم" style="background:#202c33;border:1px solid #2a3942;color:#e9edef;border-radius:24px;padding:14px 20px;font-size:20px;text-align:center;width:220px;outline:none">
+<button id="enterBtn" style="background:#00a884;border:0;color:#fff;border-radius:24px;padding:13px 44px;font-size:17px;cursor:pointer">ادخل</button></div>
 <header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small>جماعي — من غير أكاونت ولا باسورد</small></div><button id="callBtn" style="margin-right:auto;background:#00a884;border:0;color:#fff;border-radius:20px;padding:9px 16px;cursor:pointer;font-size:15px">📞 كول</button></header>
 <div id="msgs"></div>
 <div id="status"></div>
@@ -51,6 +59,12 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 </footer>
 <script>
 let last=0;const box=document.getElementById('msgs');
+let ROOM=localStorage.getItem('room')||'';
+function showGate(){document.getElementById('gate').style.display='flex';}
+if(ROOM)document.getElementById('gate').style.display='none';
+document.getElementById('enterBtn').onclick=()=>{const c=document.getElementById('roomCode').value.trim();
+if(!c)return;ROOM=c;localStorage.setItem('room',c);document.getElementById('gate').style.display='none';lastId=0;box.innerHTML='';load();};
+
 const myName=()=>document.getElementById('name').value||'زائر';
 function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
 async function load(){try{const r=await fetch('/api/messages?after='+last);const d=await r.json();
@@ -64,7 +78,7 @@ if(m.media&&m.media_type==='video')h+='<video controls playsinline src="'+m.medi
 h+='<div class="t">'+new Date(m.ts*1000).toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+'</div></div>';
 row.innerHTML=h;box.appendChild(row);});box.scrollTop=box.scrollHeight;}catch(e){}}
 setInterval(load,2000);load();
-async function send(payload){payload.name=myName();
+async function send(payload){payload.name=myName();payload.room=ROOM;
 await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});load();}
 const status=document.getElementById('status');
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
@@ -72,7 +86,7 @@ const text=document.getElementById('text').value.trim();if(!text)return;
 await send({text});document.getElementById('text').value='';
 status.style.display='block';status.textContent='🤖 الوكيل شغال على طلبك...';
 try{await fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({name:myName(),text})});}catch(e){}
+body:JSON.stringify({name:myName(),text,room:ROOM})});}catch(e){}
 status.style.display='none';load();};
 const file=document.getElementById('file');
 document.getElementById('attachBtn').onclick=()=>file.click();
@@ -98,7 +112,7 @@ rec.start();micBtn.textContent='⏹';
 
 let inCall=false,myId=Math.random().toString(36).slice(2),peers={},localStream=null,lastSig=0;
 const callBtn=document.getElementById('callBtn');
-async function sig(to,type,data){await fetch('/api/signal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:myId,name:myName(),to,type,data})});}
+async function sig(to,type,data){await fetch('/api/signal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:myId,name:myName(),to,type,data,room:ROOM})});}
 function makePeer(id,initiator){const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
 peers[id]=pc;localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
 pc.ontrack=e=>{let a=document.getElementById('aud-'+id);if(!a){a=document.createElement('audio');a.id='aud-'+id;a.autoplay=true;document.body.appendChild(a);}a.srcObject=e.streams[0];};
@@ -106,7 +120,7 @@ pc.onicecandidate=e=>{if(e.candidate)sig(id,'ice',e.candidate);};
 if(initiator){pc.createOffer().then(o=>pc.setLocalDescription(o)).then(()=>sig(id,'offer',pc.localDescription));}
 return pc;}
 async function pollSig(){if(!inCall)return;
-try{const r=await fetch('/api/signal?after='+lastSig+'&me='+myId);const d=await r.json();
+try{const r=await fetch('/api/signal?after='+lastSig+'&me='+myId+'&room='+encodeURIComponent(ROOM));const d=await r.json();
 for(const m of d.signals){lastSig=Math.max(lastSig,m.id);
 if(m.type==='join'&&m.from!==myId&&!peers[m.from])makePeer(m.from,true);
 if(m.type==='offer'){const pc=peers[m.from]||makePeer(m.from,false);
@@ -131,20 +145,23 @@ def index():
 @app.get("/api/messages")
 def get_messages():
     after = int(request.args.get("after", 0))
-    return jsonify(messages=[m for m in messages if m["id"] > after])
+    room = request.args.get("room", "2004")
+    return jsonify(messages=[m for m in room_msgs(room) if m["id"] > after])
 
-def add_message(name, text, media=None, media_type=None):
-    msg = {"id": (messages[-1]["id"] + 1) if messages else 1, "name": name,
+def add_message(name, text, media=None, media_type=None, room="2004"):
+    msgs = room_msgs(room)
+    msg = {"id": (msgs[-1]["id"] + 1) if msgs else 1, "name": name,
            "text": text, "media": media, "media_type": media_type,
            "ts": int(time.time())}
-    messages.append(msg)
-    del messages[:-MAX]
+    msgs.append(msg)
+    del msgs[:-MAX]
     return msg
 
 @app.post("/api/messages")
 def post_message():
     d = request.get_json(force=True, silent=True) or {}
     name = str(d.get("name") or "زائر")[:50]
+    room = str(d.get("room") or "2004")[:20]
     text = str(d.get("text") or "").strip()[:2000]
     media = d.get("media") or ""
     media_type = None
@@ -161,7 +178,7 @@ def post_message():
             return jsonify(ok=False, error="only image, audio or video"), 400
     if not text and not media:
         return jsonify(ok=False, error="empty"), 400
-    msg = add_message(name, text, media or None, media_type)
+    msg = add_message(name, text, media or None, media_type, room)
     return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
 
 
@@ -170,7 +187,7 @@ def post_signal():
     d = request.get_json(force=True, silent=True) or {}
     msg = {"id": (signals[-1]["id"] + 1) if signals else 1,
            "from": str(d.get("from") or "")[:40], "name": str(d.get("name") or "")[:50],
-           "to": str(d.get("to") or "all")[:40], "type": str(d.get("type") or "")[:20],
+           "to": str(d.get("to") or "all")[:40], "room": str(d.get("room") or "2004")[:20], "type": str(d.get("type") or "")[:20],
            "data": d.get("data"), "ts": int(time.time())}
     signals.append(msg)
     del signals[:-500]
@@ -180,7 +197,8 @@ def post_signal():
 def get_signal():
     after = int(request.args.get("after", 0))
     me = request.args.get("me", "")
-    return jsonify(signals=[m for m in signals if m["id"] > after
+    room = request.args.get("room", "2004")
+    return jsonify(signals=[m for m in signals if m["id"] > after and m.get("room") == room
                             and m["from"] != me and m["to"] in ("all", me)])
 
 
@@ -200,7 +218,7 @@ def clone_voice(text):
         return None
     path = up.json()[0]
     r = requests.post(base + "/gradio_api/call/generate_tts_audio", headers=headers, timeout=60,
-                      json={"data": [text[:300], {"path": path}, "ar", 0.5, 0.8, 0, 0.5]})
+                      json={"data": [text[:300], {"path": path, "meta": {"_type": "gradio.FileData"}}, "ar", 0.5, 0.8, 0, 0.5]})
     if r.status_code != 200:
         return None
     eid = r.json().get("event_id")
@@ -248,14 +266,14 @@ def agent_reply():
             pass
         if real:
             media = "data:video/mp4;base64," + base64.b64encode(real).decode()
-            msg = add_message("🤖 الوكيل", "🎬 " + text, media, "video")
+            msg = add_message("🤖 الوكيل", "🎬 " + text, media, "video", room)
             return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
-        msg = add_message("🤖 الوكيل", "الفيديو متعملش المرة دي، جرب تاني بعد شوية 🎬")
+        msg = add_message("🤖 الوكيل", "الفيديو متعملش المرة دي، جرب تاني بعد شوية 🎬", room=room)
         return jsonify(ok=True, message=msg)
     if any(w in text for w in ["اعمل صورة", "ارسم", "صورة ل", "صوره ل", "ابعت صورة"]) or "draw" in low:
         url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(text)
                + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
-        msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image")
+        msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image", room)
         return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
     history = "\n".join(f"{m['name']}: {m['text']}" for m in messages[-12:] if m["text"])
     prompt = ("انت وكيل ذكاء اصطناعي ودود في شات جماعي، بترد بالعربي المصري البسيط وباختصار. "
@@ -270,7 +288,7 @@ def agent_reply():
         reply = ""
     if not reply:
         reply = "أهلًا بيك ❤️ أنا الوكيل، اكتبلي اللي عايزه وأنا أساعدك، أو اطلب صورة وهعملها لك."
-    msg = add_message("🤖 الوكيل", reply)
+    msg = add_message("🤖 الوكيل", reply, room=room)
     if any(w in text for w in ["ابعت صوت", "ريكورد", "بصوتك", "اتكلم"]):
         try:
             audio = clone_voice(reply)
@@ -282,7 +300,7 @@ def agent_reply():
                 buf = io.BytesIO()
                 gTTS(reply[:300], lang="ar").write_to_fp(buf)
                 media = "data:audio/mpeg;base64," + base64.b64encode(buf.getvalue()).decode()
-            add_message("🤖 الوكيل", "🎤", media, "audio")
+            add_message("🤖 الوكيل", "🎤", media, "audio", room)
         except Exception:
             pass
     return jsonify(ok=True, message=msg)
@@ -334,6 +352,14 @@ def hf_real_video(prompt):
                 return None
     return None
 
+@app.get("/api/voicedebug")
+def voice_debug():
+    try:
+        a = clone_voice("أهلًا بيكم، أنا محمد")
+        return jsonify(ok=bool(a), bytes=len(a) if a else 0)
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)[:300])
+
 @app.get("/api/videodebug")
 def video_debug():
     import requests
@@ -373,7 +399,7 @@ def gen_video():
         real = hf_real_video(prompt)
         if real:
             media = "data:video/mp4;base64," + base64.b64encode(real).decode()
-            msg = add_message(name, "🎬 " + prompt, media, "video")
+            msg = add_message(name, "🎬 " + prompt, media, "video", room)
             return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
     except Exception:
         pass
@@ -414,7 +440,7 @@ def gen_video():
             with open(out, "rb") as f:
                 data = f.read()
         media = "data:video/mp4;base64," + base64.b64encode(data).decode()
-        msg = add_message(name, "🎬 " + prompt, media, "video")
+        msg = add_message(name, "🎬 " + prompt, media, "video", room)
         return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
     except Exception as e:
         return jsonify(ok=False, error=str(e)[:200]), 500
