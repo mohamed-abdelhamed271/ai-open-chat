@@ -478,6 +478,22 @@ def hf_real_video(prompt):
                 return None
     return None
 
+@app.get("/api/braindebug")
+def brain_debug():
+    import requests
+    token = os.environ.get("HF_TOKEN", "")
+    out = {"token": bool(token)}
+    try:
+        r = requests.post("https://router.huggingface.co/v1/chat/completions",
+                          headers={"Authorization": "Bearer " + token}, timeout=90,
+                          json={"model": "meta-llama/Llama-3.1-8B-Instruct", "max_tokens": 50,
+                                "messages": [{"role": "user", "content": "قول أهلًا"}]})
+        out["status"] = r.status_code
+        out["body"] = r.text[:300]
+    except Exception as e:
+        out["error"] = str(e)[:200]
+    return jsonify(out)
+
 @app.get("/api/voicedebug")
 def voice_debug():
     try:
