@@ -97,9 +97,10 @@ const url='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=
 await send({text:'🎨 '+t,media:url});document.getElementById('text').value='';status.style.display='none';};
 document.getElementById('genVid').onclick=async()=>{const t=promptText();if(!t)return;
 status.style.display='block';status.textContent='🎬 جاري عمل الفيديو، استنى شوية...';
+try{let imgData='';
 try{const imgUrl='https://image.pollinations.ai/prompt/'+encodeURIComponent(t)+'?width=768&height=768&nologo=true&seed='+Date.now();
-const ib=await (await fetch(imgUrl)).blob();
-const imgData=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(rd.result);rd.readAsDataURL(ib);});
+const ir=await fetch(imgUrl);if(ir.ok){const ib=await ir.blob();
+imgData=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(rd.result);rd.readAsDataURL(ib);});}}catch(e){}
 const r=await fetch('/api/genvideo',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({name:myName(),prompt:t,image:imgData})});const d=await r.json();
 if(!d.ok)alert('الفيديو متعملش: '+(d.error||'حاول تاني'));
@@ -161,11 +162,21 @@ def gen_video():
         if image_data.startswith("data:image/") and ";base64," in image_data:
             content = base64.b64decode(image_data.split(";base64,", 1)[1])
         else:
-            url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
-                   + "?width=768&height=768&nologo=true&seed=" + str(int(time.time())))
-            r = requests.get(url, timeout=90, headers={"User-Agent": "Mozilla/5.0"})
-            r.raise_for_status()
-            content = r.content
+            content = None
+            for src in [
+                "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+                + "?width=768&height=768&nologo=true&seed=" + str(int(time.time())),
+                "https://picsum.photos/seed/" + urllib.parse.quote(prompt) + "/768/768",
+            ]:
+                try:
+                    r = requests.get(src, timeout=90, headers={"User-Agent": "Mozilla/5.0"})
+                    if r.status_code == 200 and len(r.content) > 5000:
+                        content = r.content
+                        break
+                except Exception:
+                    pass
+            if not content:
+                return jsonify(ok=False, error="image service unavailable"), 502
         with tempfile.TemporaryDirectory() as td:
             img = os.path.join(td, "in.jpg")
             out = os.path.join(td, "out.mp4")
