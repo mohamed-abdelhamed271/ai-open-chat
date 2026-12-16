@@ -3,6 +3,7 @@ from flask import Flask, request, jsonify, Response
 
 app = Flask(__name__)
 messages = []
+signals = []
 MAX = 500
 MAX_MEDIA = 6_000_000
 
@@ -34,7 +35,7 @@ input{background:#2a3942;border:0;border-radius:24px;padding:12px 16px;color:#e9
 #status{text-align:center;color:#8696a0;font-size:13px;padding:4px;display:none}
 .api{color:#5b6b73;font-size:11px;text-align:center;padding:0 8px 6px;background:#1f2c34}
 </style></head><body>
-<header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small>جماعي — من غير أكاونت ولا باسورد</small></div></header>
+<header><div class="avatar">💬</div><div><h1>شات مفتوح</h1><small>جماعي — من غير أكاونت ولا باسورد</small></div><button id="callBtn" style="margin-right:auto;background:#00a884;border:0;color:#fff;border-radius:20px;padding:9px 16px;cursor:pointer;font-size:15px">📞 كول</button></header>
 <div id="msgs"></div>
 <div id="status"></div>
 <footer>
@@ -94,6 +95,33 @@ const blob=new Blob(chunks,{type:rec.mimeType||'audio/webm'});
 const rd=new FileReader();rd.onload=()=>send({text:'',media:rd.result});rd.readAsDataURL(blob);};
 rec.start();micBtn.textContent='⏹';
 }catch(e){alert('لازم تسمح بالمايك');}};
+
+let inCall=false,myId=Math.random().toString(36).slice(2),peers={},localStream=null,lastSig=0;
+const callBtn=document.getElementById('callBtn');
+async function sig(to,type,data){await fetch('/api/signal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:myId,name:myName(),to,type,data})});}
+function makePeer(id,initiator){const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+peers[id]=pc;localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
+pc.ontrack=e=>{let a=document.getElementById('aud-'+id);if(!a){a=document.createElement('audio');a.id='aud-'+id;a.autoplay=true;document.body.appendChild(a);}a.srcObject=e.streams[0];};
+pc.onicecandidate=e=>{if(e.candidate)sig(id,'ice',e.candidate);};
+if(initiator){pc.createOffer().then(o=>pc.setLocalDescription(o)).then(()=>sig(id,'offer',pc.localDescription));}
+return pc;}
+async function pollSig(){if(!inCall)return;
+try{const r=await fetch('/api/signal?after='+lastSig+'&me='+myId);const d=await r.json();
+for(const m of d.signals){lastSig=Math.max(lastSig,m.id);
+if(m.type==='join'&&m.from!==myId&&!peers[m.from])makePeer(m.from,true);
+if(m.type==='offer'){const pc=peers[m.from]||makePeer(m.from,false);
+await pc.setRemoteDescription(m.data);const ans=await pc.createAnswer();await pc.setLocalDescription(ans);sig(m.from,'answer',pc.localDescription);}
+if(m.type==='answer'&&peers[m.from])await peers[m.from].setRemoteDescription(m.data);
+if(m.type==='ice'&&peers[m.from])try{await peers[m.from].addIceCandidate(m.data);}catch(e){}
+if(m.type==='leave'&&peers[m.from]){peers[m.from].close();delete peers[m.from];}
+}}catch(e){}
+setTimeout(pollSig,1500);}
+callBtn.onclick=async()=>{
+if(inCall){inCall=false;sig('all','leave',null);Object.values(peers).forEach(p=>p.close());peers={};
+localStream.getTracks().forEach(t=>t.stop());callBtn.textContent='📞 كول';callBtn.style.background='#00a884';return;}
+try{localStream=await navigator.mediaDevices.getUserMedia({audio:true});}catch(e){alert('لازم تسمح بالمايك عشان الكول');return;}
+inCall=true;callBtn.textContent='🔴 اخرج من الكول';callBtn.style.background='#dc2626';
+await sig('all','join',null);pollSig();};
 </script></body></html>"""
 
 @app.get("/")
@@ -136,6 +164,74 @@ def post_message():
     msg = add_message(name, text, media or None, media_type)
     return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
 
+
+@app.post("/api/signal")
+def post_signal():
+    d = request.get_json(force=True, silent=True) or {}
+    msg = {"id": (signals[-1]["id"] + 1) if signals else 1,
+           "from": str(d.get("from") or "")[:40], "name": str(d.get("name") or "")[:50],
+           "to": str(d.get("to") or "all")[:40], "type": str(d.get("type") or "")[:20],
+           "data": d.get("data"), "ts": int(time.time())}
+    signals.append(msg)
+    del signals[:-500]
+    return jsonify(ok=True)
+
+@app.get("/api/signal")
+def get_signal():
+    after = int(request.args.get("after", 0))
+    me = request.args.get("me", "")
+    return jsonify(signals=[m for m in signals if m["id"] > after
+                            and m["from"] != me and m["to"] in ("all", me)])
+
+
+def clone_voice(text):
+    """Speak text in Mohamed's cloned voice via Chatterbox Multilingual Space."""
+    import requests, json as _json
+    token = os.environ.get("HF_TOKEN", "")
+    if not token:
+        return None
+    base = "https://resembleai-chatterbox-multilingual-tts-v3.hf.space"
+    headers = {"Authorization": "Bearer " + token, "X-HF-Authorization": "Bearer " + token}
+    ref = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice.wav")
+    with open(ref, "rb") as f:
+        up = requests.post(base + "/gradio_api/upload", headers=headers, timeout=60,
+                           files={"files": ("voice.wav", f, "audio/wav")})
+    if up.status_code != 200:
+        return None
+    path = up.json()[0]
+    r = requests.post(base + "/gradio_api/call/generate_tts_audio", headers=headers, timeout=60,
+                      json={"data": [text[:300], {"path": path}, "ar", 0.5, 0.8, 0, 0.5]})
+    if r.status_code != 200:
+        return None
+    eid = r.json().get("event_id")
+    with requests.get(base + "/gradio_api/call/generate_tts_audio/" + eid,
+                      headers=headers, timeout=300, stream=True) as s:
+        for line in s.iter_lines(decode_unicode=True):
+            if line and line.startswith("data:") and "url" in line:
+                data = _json.loads(line[5:].strip())
+                def find_url(o):
+                    if isinstance(o, dict):
+                        if o.get("url"):
+                            return o["url"]
+                        for v in o.values():
+                            u = find_url(v)
+                            if u:
+                                return u
+                    if isinstance(o, list):
+                        for v in o:
+                            u = find_url(v)
+                            if u:
+                                return u
+                    return None
+                url = find_url(data)
+                if url:
+                    v = requests.get(url, headers=headers, timeout=120)
+                    if v.status_code == 200 and len(v.content) > 5000:
+                        return v.content
+            if line and "error" in line:
+                return None
+    return None
+
 @app.post("/api/agent")
 def agent_reply():
     d = request.get_json(force=True, silent=True) or {}
@@ -177,11 +273,15 @@ def agent_reply():
     msg = add_message("🤖 الوكيل", reply)
     if any(w in text for w in ["ابعت صوت", "ريكورد", "بصوتك", "اتكلم"]):
         try:
-            import io
-            from gtts import gTTS
-            buf = io.BytesIO()
-            gTTS(reply[:300], lang="ar").write_to_fp(buf)
-            media = "data:audio/mpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+            audio = clone_voice(reply)
+            if audio:
+                media = "data:audio/wav;base64," + base64.b64encode(audio).decode()
+            else:
+                import io
+                from gtts import gTTS
+                buf = io.BytesIO()
+                gTTS(reply[:300], lang="ar").write_to_fp(buf)
+                media = "data:audio/mpeg;base64," + base64.b64encode(buf.getvalue()).decode()
             add_message("🤖 الوكيل", "🎤", media, "audio")
         except Exception:
             pass
