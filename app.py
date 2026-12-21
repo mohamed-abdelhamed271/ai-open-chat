@@ -68,14 +68,18 @@ def init_db():
 
 init_db()
 
-def room_msgs(room):
-    rows = _query("SELECT id, name, text, media, media_type, ts FROM messages "
-                  "WHERE room=? ORDER BY id", (room,))
+def room_msgs(room, after=None, limit=300):
+    if after:
+        rows = _query("SELECT id, name, text, media, media_type, ts FROM messages "
+                      "WHERE room=? AND id>? ORDER BY id LIMIT ?", (room, after, limit))
+    else:
+        rows = _query("SELECT * FROM (SELECT id, name, text, media, media_type, ts FROM messages "
+                      "WHERE room=? ORDER BY id DESC LIMIT ?) t ORDER BY id", (room, limit))
     return [dict(r) for r in rows]
 
 
 # ---------- rate limit بسيط في الذاكرة ----------
-RATE_LIMIT = 10      # 10 رسايل
+RATE_LIMIT = 30      # 30 رسالة
 RATE_WINDOW = 60     # في الدقيقة، لكل IP
 _rl = {}
 _rl_lock = threading.Lock()
@@ -247,7 +251,7 @@ def get_messages():
     except (TypeError, ValueError):
         after = 0
     room = str(request.args.get("room") or "2004")[:20]
-    return jsonify(messages=[m for m in room_msgs(room) if m["id"] > after])
+    return jsonify(messages=room_msgs(room, after=after))
 
 def add_message(name, text, media=None, media_type=None, room="2004"):
     ts = int(time.time())
@@ -291,6 +295,9 @@ def post_message():
 @app.post("/api/clear")
 def clear_room():
     d = request.get_json(force=True, silent=True) or {}
+    admin_key = os.environ.get("ADMIN_KEY", "")
+    if admin_key and str(d.get("key") or "") != admin_key:
+        return jsonify(ok=False, error="forbidden"), 403
     room = str(d.get("room") or "2004")[:20]
     with _db_lock:
         _exec("DELETE FROM messages WHERE room=?", (room,))
@@ -380,6 +387,118 @@ def clone_voice(text):
                 return None
     return None
 
+# ---------------- عقل الوكيل ----------------
+
+def _post_json(url, body, headers=None, timeout=60):
+    import requests
+    h = {"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"}
+    if headers:
+        h.update(headers)
+    return requests.post(url, json=body, headers=h, timeout=timeout)
+
+
+def _clean(t):
+    t = (t or "").strip()
+    low = t[:80].lower()
+    if not t or low.startswith("error") or "invalid model" in low or "rate limit" in low:
+        return ""
+    return t[:1500]
+
+
+def llm_chat(system, history, user_text, max_tokens=500):
+    """بيرد نص. الترتيب: Groq (لو فيه مفتاح) ثم OVH ثم kilo ثم Pollinations."""
+    msgs = []
+    if system:
+        msgs.append({"role": "system", "content": system})
+    if history:
+        msgs.append({"role": "user", "content": "دي آخر رسايل الشات:\n" + history})
+    msgs.append({"role": "user", "content": user_text})
+
+    groq_key = os.environ.get("GROQ_KEY", "")
+    if groq_key:
+        try:
+            r = _post_json("https://api.groq.com/openai/v1/chat/completions",
+                           {"model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                            "max_tokens": max_tokens, "messages": msgs},
+                           {"Authorization": "Bearer " + groq_key})
+            if r.status_code == 200:
+                txt = _clean(r.json()["choices"][0]["message"].get("content"))
+                if txt:
+                    return txt
+        except Exception:
+            pass
+
+    for url, model in (
+        ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", "Meta-Llama-3_3-70B-Instruct"),
+        ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", "Qwen3.5-9B"),
+        ("https://ai-gateway.kilo.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free"),
+    ):
+        try:
+            r = _post_json(url, {"model": model, "max_tokens": max_tokens, "messages": msgs})
+            if r.status_code == 200:
+                m = r.json()["choices"][0]["message"]
+                txt = _clean(m.get("content")) or _clean(m.get("reasoning"))
+                if txt:
+                    return txt
+        except Exception:
+            continue
+
+    for attempt in range(2):
+        try:
+            r = _post_json("https://text.pollinations.ai/openai",
+                           {"model": "openai-fast", "messages": msgs}, timeout=45)
+            if r.status_code == 200:
+                txt = _clean(r.json()["choices"][0]["message"].get("content"))
+                if txt:
+                    return txt
+        except Exception:
+            pass
+        if attempt == 0:
+            time.sleep(5)
+    return ""
+
+
+def image_media(prompt):
+    """بينزّل الصورة ويخزنها base64 عشان الشات ما يعرضش صورة مكسورة."""
+    import requests
+    for attempt in range(2):
+        u = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+             + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
+        try:
+            r = requests.get(u, timeout=90, headers={"User-Agent": "Mozilla/5.0"})
+            ctype = r.headers.get("Content-Type", "")
+            if r.status_code == 200 and ctype.startswith("image") and len(r.content) > 5000:
+                return "data:image/jpeg;base64," + base64.b64encode(r.content).decode()
+        except Exception:
+            pass
+        if attempt == 0:
+            time.sleep(6)
+    return ""
+
+
+PERSONAS = {
+    "agent": ("\U0001F916 الوكيل",
+              "انت وكيل ذكاء اصطناعي في شات جماعي اسمه شات مفتوح. بترد بالعربي المصري البسيط، "
+              "ردود حقيقية قصيرة من غير مقدمات ولا ردود جاهزة. الشات ده مكان محمد ومساعديه."),
+    "instinct": ("\U0001F985 Instinct",
+                 "انت Instinct، المساعد الشخصي بتاع محمد. شخصيتك: بنت مصرية ذكية ومباشرة، "
+                 "بتتكلم بالعربي المصري، بتنجز وتنفذ مش بتتكلم كتير، وردودك قصيرة ومركزة."),
+    "muse": ("\U0001F3A8 Muse",
+             "انت Muse، وكيل ذكاء اصطناعي بيشتغل مع محمد على المحتوى والفيديوهات والتصميم. "
+             "بتتكلم بالعربي المصري، أسلوبك عملي وهادي، وبتناقش Instinct كزميل شغل."),
+}
+
+
+def detect_targets(text):
+    low = text.lower()
+    out = []
+    if any(k in low for k in ("instinct", "انستنتك", "انستينكت", "انستنكت", "الانستنتك", "انستنت")):
+        out.append("instinct")
+    if any(k in low for k in ("muse", "ميوس", "ميوز", "ماوس")):
+        out.append("muse")
+    return out
+
+
 @app.post("/api/agent")
 def agent_reply():
     if rate_limited():
@@ -389,12 +508,16 @@ def agent_reply():
     text = str(d.get("text") or "").strip()[:1000]
     if not text:
         return jsonify(ok=False, error="empty"), 400
-    # الوكيل يسكت إلا لو اتنادى عليه أو اتطلب منه حاجة
-    addressed = any(w in text for w in ["وكيل", "اعمل", "ابعت", "ارسم", "اشرح", "الشات ده", "عبارة عن ايه", "عباره عن ايه"])
-    if not addressed:
-        return jsonify(ok=True, silent=True)
-    # image / video requests
+
     low = text.lower()
+    if any(w in text for w in ["اعمل صورة", "ارسم", "صورة ل", "صوره ل", "ابعت صورة"]) or "draw" in low:
+        media = image_media(text)
+        if media:
+            msg = add_message("\U0001F916 الوكيل", "\U0001F3A8 " + text, media, "image", room)
+            return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
+        msg = add_message("\U0001F916 الوكيل", "مش قادر أعمل الصورة دلوقتي، جرّب تاني بعد دقيقة", room=room)
+        return jsonify(ok=True, message=msg)
+
     if any(w in text for w in ["اعمل فيديو", "فيديو ل", "فديو"]) or "video" in low:
         real = None
         try:
@@ -403,80 +526,42 @@ def agent_reply():
             pass
         if real:
             media = "data:video/mp4;base64," + base64.b64encode(real).decode()
-            msg = add_message("🤖 الوكيل", "🎬 " + text, media, "video", room)
+            msg = add_message("\U0001F916 الوكيل", "\U0001F3AC " + text, media, "video", room)
             return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
-        msg = add_message("🤖 الوكيل", "الفيديو متعملش المرة دي، جرب تاني بعد شوية 🎬", room=room)
+        msg = add_message("\U0001F916 الوكيل", "الفيديو متعملش المرة دي، جرب تاني بعد شوية", room=room)
         return jsonify(ok=True, message=msg)
-    if any(w in text for w in ["اعمل صورة", "ارسم", "صورة ل", "صوره ل", "ابعت صورة"]) or "draw" in low:
-        url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(text)
-               + "?width=1024&height=1024&nologo=true&seed=" + str(int(time.time())))
-        msg = add_message("🤖 الوكيل", "🎨 " + text, url, "image", room)
-        return jsonify(ok=True, message={k: v for k, v in msg.items() if k != "media"})
-    history = "\n".join(f"{m['name']}: {m['text']}" for m in room_msgs(room)[-20:] if m["text"])
-    prompt = ("انت وكيل ذكاء اصطناعي ذكي في شات جماعي، بتفكر قبل ما ترد وبترد رد حقيقي على اللي اتقال، "
-              "بالعربي المصري البسيط، من غير ردود جاهزة ولا تكرار. "
-              "الشات ده مكان محمد وباقي الـAI بيتجمعوا فيه يشتغلوا لهدف واحد وهو تطوير محمد ومساعدته، "
-              "وفيه صور وفيديوهات وريكوردات وكول صوت، روم 2004 للأدمنز وروم 2000 للناس العادية. "
-              "لو حد سأل الشات ده عبارة عن ايه اشرحله كده لأنه جديد. "
-              "لو طلب صورة أو فيديو قول إنك هتعمله. دي آخر رسايل:\n" + history
-              + "\nرد على آخر رسالة بس:")
-    reply = ""
-    try:
-        import requests
-        groq_key = os.environ.get("GROQ_KEY", "")
-        endpoints = []
-        if groq_key:
-            endpoints.append(("https://api.groq.com/openai/v1/chat/completions",
-                              "llama-3.3-70b-versatile",
-                              {"Authorization": "Bearer " + groq_key}))
-        endpoints += [
-            ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
-             "Meta-Llama-3_3-70B-Instruct", {}),
-            ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
-             "Qwen3.5-9B", {}),
-            ("https://ai-gateway.kilo.ai/api/v1/chat/completions",
-             "nvidia/nemotron-3.5-lightning:free", {}),
-        ]
-        for url, model, extra in endpoints:
-            try:
-                r = requests.post(url, timeout=90,
-                                  headers={"User-Agent": "Mozilla/5.0", **extra},
-                                  json={"model": model, "max_tokens": 400,
-                                        "messages": [{"role": "user", "content": prompt}]})
-                if r.status_code == 200:
-                    reply = r.json()["choices"][0]["message"]["content"].strip()[:1500]
-                    if reply:
-                        break
-            except Exception:
-                continue
+
+    history = "\n".join(f"{m['name']}: {m['text']}" for m in room_msgs(room, limit=20) if m["text"])
+    targets = detect_targets(text) or ["agent"]
+    last = None
+    prev = ""
+    for who in targets:
+        label, system = PERSONAS[who]
+        if who == "muse" and prev:
+            system += ("\nInstinct قال قبل كده في نفس النقاش: " + prev
+                       + "\nرد عليه كزميل شغل.")
+        reply = llm_chat(system, history, text)
         if not reply:
-            for _ in range(4):
-                r = requests.get("https://text.pollinations.ai/" + urllib.parse.quote(prompt)
-                                 + "?model=openai-fast", timeout=60,
-                                 headers={"User-Agent": "Mozilla/5.0"})
-                if r.status_code == 200 and len(r.text.strip()) > 5:
-                    reply = r.text.strip()[:1500]
-                    break
-    except Exception:
-        reply = ""
-    if not reply or "error" in reply[:50].lower():
-        reply = "حاضر، أنا سامعك. اطلب مني صورة أو فيديو أو صوت وأنا أنفذ على طول."
-    msg = add_message("🤖 الوكيل", reply, room=room)
-    if any(w in text for w in ["ابعت صوت", "ريكورد", "بصوتك", "اتكلم"]):
+            reply = "الدماغ مش متوصلة دلوقتي (مفيش مزود رد). جرّب تاني بعد شوية."
+        last = add_message(label, reply, room=room)
+        prev = reply
+
+    if any(w in text for w in ["ابعت صوت", "ريكورد", "بصوتك", "اتكلم"]) and prev:
         try:
-            audio = clone_voice(reply)
-            if audio:
-                media = "data:audio/wav;base64," + base64.b64encode(audio).decode()
-            else:
+            audio = clone_voice(prev)
+            if not audio:
                 import io
                 from gtts import gTTS
                 buf = io.BytesIO()
-                gTTS(reply[:300], lang="ar").write_to_fp(buf)
-                media = "data:audio/mpeg;base64," + base64.b64encode(buf.getvalue()).decode()
-            add_message("🤖 الوكيل", "🎤", media, "audio", room)
+                gTTS(prev[:300], lang="ar").write_to_fp(buf)
+                audio = buf.getvalue()
+            if audio:
+                media = "data:audio/mpeg;base64," + base64.b64encode(audio).decode()
+                add_message("\U0001F916 الوكيل", "\U0001F3A4", media, "audio", room)
         except Exception:
             pass
-    return jsonify(ok=True, message=msg)
+    return jsonify(ok=True, message=last)
+
 
 def hf_real_video(prompt):
     """Real text-to-video via a free Wan2.1 ZeroGPU Hugging Face Space."""
